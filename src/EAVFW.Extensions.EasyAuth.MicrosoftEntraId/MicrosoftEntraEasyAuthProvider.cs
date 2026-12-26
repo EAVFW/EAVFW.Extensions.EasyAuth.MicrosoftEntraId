@@ -1,33 +1,26 @@
 using EAVFramework;
-using EAVFramework.Authentication;
-using EAVFramework.Authentication.Passwordless;
 using EAVFramework.Configuration;
 using EAVFramework.Endpoints;
-using EAVFramework.Extensions;
 using EAVFW.Extensions.SecurityModel;
-using IdentityModel.Client;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Microsoft.IdentityModel.JsonWebTokens;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Net.Http;
-using System.Security.AccessControl;
 using System.Security.Claims;
 using System.Threading.Tasks;
-using static IdentityModel.OidcConstants;
 
 namespace EAVFW.Extensions.EasyAuth.MicrosoftEntraId
 {
-
-    public class MicrosoftEntraEasyAuthProvider<TContext,TSecurityGroup, TSecurityGroupMember,TIdentity> : DefaultAuthProvider
+    /// <summary>
+    /// The Microsoft sign-in, and the security groups of the user follow the groups in Entra. A security group follows
+    /// when its EntraIdGroupId is set, by hand or from the AccessGroups in the settings.
+    /// </summary>
+    public class MicrosoftEntraEasyAuthProvider<TContext,TSecurityGroup, TSecurityGroupMember,TIdentity> : MicrosoftSignInProvider
         where TContext : DynamicContext
         where TSecurityGroup : DynamicEntity, IEntraIDSecurityGroup,new()
         where TSecurityGroupMember : DynamicEntity, ISecurityGroupMember, new()
@@ -36,157 +29,47 @@ namespace EAVFW.Extensions.EasyAuth.MicrosoftEntraId
         private readonly IOptions<MicrosoftEntraIdEasyAuthOptions> _options;
         private readonly IOptions<EAVFrameworkOptions> _frameworkOptions;
         private readonly ILogger _logger;
-        private readonly IHttpClientFactory _clientFactory;
-          
 
-        public MicrosoftEntraEasyAuthProvider() :base("MicrosoftEntraId", HttpMethod.Post) { }
+        public MicrosoftEntraEasyAuthProvider() { }
 
+        [ActivatorUtilitiesConstructor]
         public MicrosoftEntraEasyAuthProvider(
             IOptions<MicrosoftEntraIdEasyAuthOptions> options,
             IOptions<EAVFrameworkOptions> frameworkOptions,
             ILoggerFactory loggerFactory,
-            IHttpClientFactory clientFactory) : this()
+            IHttpClientFactory clientFactory) : base(options, loggerFactory, clientFactory)
         {
-            _options = options ?? throw new System.ArgumentNullException(nameof(options));
+            _options = options;
             _frameworkOptions = frameworkOptions;
-            _logger = loggerFactory.CreateLogger("MicrosoftEntraEasyAuthProvider");
-            _clientFactory = clientFactory ?? throw new ArgumentNullException(nameof(clientFactory));
+            _logger = Logger;
         }
 
-        public override async Task<OnAuthenticateResult> OnAuthenticate(OnAuthenticateRequest authenticateRequest)
+        protected override async Task OnUserFoundAsync(HttpContext context, Guid userId, IReadOnlyCollection<Claim> claims)
         {
-            
+            var db = context.RequestServices.GetRequiredService<EAVDBContext<DynamicContext>>();
 
-            var callbackurl = new Uri(authenticateRequest.CallbackUrl);
-           
-            var ru = new RequestUrl(_options.Value.GetMicrosoftAuthorizationUrl(authenticateRequest.HttpContext));
-            var authUri = ru.CreateAuthorizeUrl(
-              clientId: _options.Value.ClientId,
-              redirectUri: callbackurl.GetLeftPart(UriPartial.Path),
-              responseType: ResponseTypes.Code,
-              responseMode: ResponseModes.FormPost,
-              scope: _options.Value.Scope,
-              loginHint: authenticateRequest.IdentityId.HasValue ?
-               await authenticateRequest.Options.FindEmailFromIdentity(
-                   new EmailDiscoveryRequest
-                   {
-                       HttpContext = authenticateRequest.HttpContext,
-                       IdentityId = authenticateRequest.IdentityId.Value,
-                       ServiceProvider = authenticateRequest.ServiceProvider
-                   }):null,
-        state: callbackurl.GetLeftPart(UriPartial.Path));
-         
-            authenticateRequest.HttpContext.Response.Redirect(authUri);
+            if (!_options.Value.AccessGroups.Any(kv => !string.IsNullOrEmpty(kv.Value)) &&
+                !await db.Set<TSecurityGroup>().AnyAsync(sg => sg.EntraIdGroupId != null))
+            {
+                _logger.LogDebug("No security group follows a group in Entra");
+                return;
+            }
 
-            return new OnAuthenticateResult { Success = true };
+            // Microsoft leaves the groups out for a user in very many of them.
+            if (claims.Any(c => c.Type is "hasgroups" or "_claim_names"))
+                _logger.LogWarning("User {UserId} is in too many groups for the token. Let the app registration send only the groups assigned to the app", userId);
+
+            var groupIds = claims
+                .Where(c => c.Type == "groups")
+                .Select(c => Guid.TryParse(c.Value, out var id) ? id : default)
+                .Where(id => id != default)
+                .ToList();
+
+            await SyncUserGroup(userId, groupIds, db);
         }
 
-        private async Task<ClaimsPrincipal> ValidateMicrosoftEntraIdUser(OnCallbackRequest request, Guid handleid, JsonWebToken jwtSecurityToken)
+        private async Task SyncUserGroup(Guid identityId, List<Guid> groupIds, EAVDBContext<DynamicContext> db)
         {
-
-            
-           
-
-
-            var user = await _options.Value.FindIdentityAsync(request, jwtSecurityToken.Claims);
-            
-
-
-           var identity = new ClaimsIdentity(new[]
-            {
-               
-                new Claim(IdentityModel.JwtClaimTypes.Subject, user.ToString()),
-            }, "MicrosoftEntraId");
-
-            return new ClaimsPrincipal(identity);
-
-
-        }
-
-        public override async Task PopulateCallbackRequest(OnCallbackRequest request)
-        {
-            var m = new IdentityModel.Client.AuthorizeResponse(await new StreamReader(request.HttpContext.Request.Body).ReadToEndAsync());
-
-            var query = QueryHelpers.ParseNullableQuery(m.State);
-
-            if (query.TryGetValue("token", out var handleid))
-            {
-                request.HandleId = new Guid(handleid);
-            }
-            request.Props.Add("code", m.Code);
-            request.Props.Add("state", m.State);
-
-             
-        }
-        public override async Task<OnCallBackResult> OnCallback(OnCallbackRequest callbackRequest)
-        {
-            _logger.LogDebug("OnCallback called with {0}", callbackRequest.HandleId);
-            var httpcontext= callbackRequest.HttpContext; 
-             
-             
-            
-            var http = _clientFactory.CreateClient();
-            var response = await http.RequestAuthorizationCodeTokenAsync(new AuthorizationCodeTokenRequest
-            {
-                Address = _options.Value.GetMicrosoftTokenEndpoint(httpcontext),
-                ClientId = _options.Value.ClientId,
-                ClientSecret = _options.Value.ClientSecret,
-                Code = callbackRequest.Props["code"],
-                RedirectUri = callbackRequest.Props["state"],
-            });
-
-            var handler = new JsonWebTokenHandler();
-
-            var jwtSecurityToken = handler.ReadJsonWebToken(response.IdentityToken);
-
-            // Log JWT token structure
-            _logger.LogDebug("JWT token parsed. Claims count: {0}", jwtSecurityToken.Claims.Count());
-            foreach (var claim in jwtSecurityToken.Claims)
-            {
-                _logger.LogTrace("JWT token claim: {0} = {1}", claim.Type, claim.Value);
-            }
-
-            ClaimsPrincipal identity = await ValidateMicrosoftEntraIdUser(callbackRequest, callbackRequest.HandleId, jwtSecurityToken);
-           
-            if (identity == null)
-            {
-                return new OnCallBackResult { ErrorCode = "access_denied", ErrorSubCode = "user_validation_failed", ErrorMessage = "User could not be validated", Success = false };
-             
-            }
-
-            if (_options.Value.LogTokenResponse)
-            {
-                _logger.LogInformation("User {0} authenticated: {1}", identity.FindFirstValue("sub"), response.Raw);
-            }
-
-            var groupClaims = jwtSecurityToken.Claims.Where(c => c.Type == "groups").ToList();
-            _logger.LogInformation("Found {0} group claims for user {1}", groupClaims.Count, identity.FindFirstValue("sub"));
-            
-            foreach (var groupClaim in groupClaims)
-            {
-                _logger.LogDebug("User has group: {0}", groupClaim.Value);
-            }
-
-            if (!string.IsNullOrEmpty(_options.Value.GroupId))
-            {
-                _logger.LogDebug("Checking if user is in required group {0}", _options.Value.GroupId);
-                if (!groupClaims.Any(x=>x.Value == _options.Value.GroupId))
-                {
-                     return new OnCallBackResult { ErrorCode = "access_denied", ErrorSubCode = "user_access_group_missing", ErrorMessage = "User does not have access", Success = false };
-                }
-            }
-             
-            var groupIds = groupClaims.Select(c => new Guid(c.Value)).ToList();
-            var db = httpcontext.RequestServices.GetRequiredService<EAVDBContext<DynamicContext>>();
-
-            await SyncUserGroup(identity, groupIds, db);
-
-            return new OnCallBackResult { Principal = identity, Success = true };
-        }
-
-        private async Task SyncUserGroup(ClaimsPrincipal identity, List<Guid> groupIds, EAVDBContext<DynamicContext> db)
-        {
-            var identityId = Guid.Parse(identity.FindFirstValue("sub"));
             _logger.LogDebug("Starting SyncUserGroup for user {0} with {1} groups", identityId, groupIds.Count);
             
             // Log the groups the user is in
@@ -320,6 +203,7 @@ namespace EAVFW.Extensions.EasyAuth.MicrosoftEntraId
                 existingGroups.Add(group);
             }
             
+            var changed = missingGroups.Length > 0;
             foreach (var group in existingGroups)
             {
                 if (!group.EntraIdGroupId.HasValue)
@@ -328,16 +212,15 @@ namespace EAVFW.Extensions.EasyAuth.MicrosoftEntraId
                         group.Name, _options.Value.AccessGroups[group.Name]);
                         
                     group.EntraIdGroupId = Guid.Parse(_options.Value.AccessGroups[group.Name]);
+                    changed = true;
                 }
             }
             
-            if (missingGroups.Length > 0 || existingGroups.Any(g => !g.EntraIdGroupId.HasValue))
+            if (changed)
             {
                 _logger.LogDebug("Saving security group changes");
                 await db.SaveChangesAsync(_frameworkOptions.Value.SystemAdministratorIdentity);
             }
         }
-
-        
     }
 }

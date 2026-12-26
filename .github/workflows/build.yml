@@ -14,15 +14,22 @@ jobs:
       - name: Checkout code base
         uses: actions/checkout@v2
 
-      - uses: actions/setup-dotnet@v1
+      - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
 
       - name: Cleaning
         run: dotnet clean
 
       - name: Build solution
         run: dotnet build -c Release
+
+      # The tests with the tenant emulator need Linux containers and are inconclusive here.
+      - name: Test
+        run: dotnet test -c Release --no-build
 
       #- name: Archive build to artifacts
       #  uses: actions/upload-artifact@v2
