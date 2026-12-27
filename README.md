@@ -174,7 +174,7 @@ your own for the `error_subcode`. The details are in the log of the app.
 
 - Set `TenantId` to the id of your tenant. Without it `common` is used, the log has a warning, and your
   `findIdentityAsync` decides who comes in.
-- The package needs EAVFramework 5.2.0 or newer.
+- The package needs EAVFramework 6.0.0 or newer.
 
 ## Development
 
