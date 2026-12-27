@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-      <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
+      <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
 
     <Title>EAVFW.Extensions.EasyAuth.MicrosoftEntraId</Title>
     <Authors>Poul Kjeldager</Authors>
-    <Description>EAVFW.Extensions.EasyAuth.MicrosoftEntraId</Description>
+    <Description>Sign-in with Microsoft Entra ID for EAVFW apps</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/EAVFW/EAVFW.Extensions.EasyAuth.MicrosoftEntraId</RepositoryUrl>
     <RemoteEAVFramework>$(UseEAVFromNuget)</RemoteEAVFramework>
@@ -18,7 +18,7 @@
     </ItemGroup>
     <ItemGroup Condition="$(UseEAVFromNuget) != 'false'">
         <PackageReference Include="EAVFramework" Version="$(EAVFrameworkVersion)" />
-        <PackageReference Include="EAVFW.Extensions.SecurityModel" Version="3.0.1" />
+        <PackageReference Include="EAVFW.Extensions.SecurityModel" Version="6.0.0" />
     </ItemGroup>
 
   <ItemGroup>
@@ -26,9 +26,8 @@
 	</ItemGroup>
   
   <ItemGroup>
-
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="IdentityModel" Version="7.0.0" />
-
-    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.2.0" />
+    <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.26.0" />
   </ItemGroup>
 </Project>
